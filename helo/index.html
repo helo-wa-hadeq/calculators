@@ -228,6 +228,8 @@ header .slogan{margin:0;font-size:17px;font-weight:800;color:var(--amber)}
 .img-dialog-scroll img{width:100%;height:auto;border:1.5px solid var(--line);border-radius:14px;
   -webkit-touch-callout:default;touch-action:manipulation}
 .img-dialog-actions{display:flex;flex-direction:column;gap:9px;margin-top:14px}
+.img-dialog-actions a.btn{box-sizing:border-box}
+.save-hint{font-weight:800;line-height:1.8;margin:12px 0 0}
 .toast{position:fixed;right:16px;left:16px;z-index:70;
   bottom:calc(104px + var(--host-bottom) + var(--vv-bottom,0px));
   background:var(--ink);color:#fff;border-radius:14px;padding:13px 16px;
@@ -379,10 +381,14 @@ header .slogan{margin:0;font-size:17px;font-weight:800;color:var(--amber)}
     <div class="img-dialog-scroll">
       <img id="img-preview" alt="صورة فاتورة حلو وحادق">
     </div>
+    <p class="save-hint">لو التنزيل ما وصلش للمعرض، افتح الصورة في المتصفح ودوس عليها مطولًا واختار حفظ الصورة.</p>
     <div class="img-dialog-actions">
+      <a class="btn btn-img" id="btn-dialog-download" href="#" download>تنزيل الصورة</a>
+      <a class="btn btn-copy" id="btn-dialog-open" href="#" target="_blank" rel="noopener">فتح الصورة في المتصفح</a>
       <button type="button" class="btn btn-img" id="btn-dialog-share">
         مشاركة
       </button>
+      <button type="button" class="btn btn-clear" id="btn-dialog-close">إغلاق</button>
     </div>
   </div>
 </div>
@@ -1855,13 +1861,13 @@ function onPhotoInput(ev){
 }
 $("photo-input").addEventListener("change", onPhotoInput);
 
-/* ---------- share invoice image ----------
-   One share button under the invoice. The invoice image is pre-generated
-   while the user edits, so navigator.share can be called synchronously in
-   the click handler and keep the user gesture. If file sharing is
-   unavailable or does not complete, the invoice image itself is shown in
-   a preview with the same single share button under it. */
-var currentInvoice = null; // { blob, dataUrl, file, url, name }
+/* ---------- save/share invoice image ----------
+   The only action under the invoice remains «مشاركة». It opens a preview
+   whose image, download link, and open-in-browser link all use a real
+   data: URL (never a blob: URL), so long-press saving can work on phones.
+   Download/open/share live only inside this dialog; it stays open until
+   the user closes it, and no success message is shown for a download. */
+var currentInvoice = null; // { blob, dataUrl, file, name }
 var cachedInvoice = null, cacheToken = 0, cacheTimer = null;
 function scheduleInvoiceCache(){
   cacheToken++;
@@ -1902,31 +1908,48 @@ function canShareFile(file){
 function shareInvoiceFile(file){
   return navigator.share({ files: [file], title: "فاتورة حلو وحادق" });
 }
+function blobToDataUrl(blob){
+  return new Promise(function(resolve, reject){
+    var r = new FileReader();
+    r.onload = function(){ resolve(r.result); };
+    r.onerror = function(){ reject(r.error || new Error("reader")); };
+    r.readAsDataURL(blob);
+  });
+}
+function setPreviewDataUrl(dataUrl){
+  if (!currentInvoice) return;
+  currentInvoice.dataUrl = dataUrl;
+  $("img-preview").src = dataUrl;
+  var download = $("btn-dialog-download");
+  download.href = dataUrl;
+  download.setAttribute("download", currentInvoice.name);
+  $("btn-dialog-open").href = dataUrl;
+}
 function openPreview(inv, name){
-  if (currentInvoice && currentInvoice.url) URL.revokeObjectURL(currentInvoice.url);
-  var blobUrl = URL.createObjectURL(inv.blob);
   currentInvoice = { blob: inv.blob, dataUrl: inv.dataUrl || "",
-    file: makeInvoiceFile(inv.blob, name), url: blobUrl, name: name };
-  $("img-preview").src = currentInvoice.dataUrl || blobUrl;
+    file: makeInvoiceFile(inv.blob, name), name: name };
+  $("btn-dialog-share").hidden = !canShareFile(currentInvoice.file);
+  if (currentInvoice.dataUrl) {
+    setPreviewDataUrl(currentInvoice.dataUrl);
+  } else {
+    $("img-preview").removeAttribute("src");
+    $("btn-dialog-download").removeAttribute("href");
+    $("btn-dialog-open").removeAttribute("href");
+    blobToDataUrl(inv.blob).then(function(dataUrl){
+      if (currentInvoice && currentInvoice.blob === inv.blob) setPreviewDataUrl(dataUrl);
+    }).catch(function(){ toast("حصلت مشكلة في عمل الصورة، جرّب تاني"); });
+  }
   $("img-dialog").hidden = false;
   document.body.style.overflow = "hidden";
-  $("btn-dialog-share").focus();
+  $("btn-dialog-download").focus();
 }
 function closePreview(){
   $("img-dialog").hidden = true;
   document.body.style.overflow = "";
-  if (currentInvoice && currentInvoice.url){
-    URL.revokeObjectURL(currentInvoice.url);
-    currentInvoice.url = null;
-  }
+  currentInvoice = null;
   $("img-preview").removeAttribute("src");
-}
-function shareThenPreview(inv, name){
-  var file = makeInvoiceFile(inv.blob, name);
-  if (!canShareFile(file)){ openPreview(inv, name); return Promise.resolve(); }
-  return shareInvoiceFile(file).then(function(){}, function(){
-    openPreview(inv, name);
-  });
+  $("btn-dialog-download").removeAttribute("href");
+  $("btn-dialog-open").removeAttribute("href");
 }
 $("btn-share").addEventListener("click", function(){
   var btn = this;
@@ -1934,28 +1957,24 @@ $("btn-share").addEventListener("click", function(){
   var name = invoiceFilename();
   function done(){ btn.disabled = cartEntries().length === 0; }
   if (cachedInvoice){
-    var file = makeInvoiceFile(cachedInvoice.blob, name);
-    if (canShareFile(file)){
-      btn.disabled = true;
-      shareInvoiceFile(file).then(function(){}, function(){
-        openPreview(cachedInvoice, name);
-      }).then(done);
-      return;
-    }
     openPreview(cachedInvoice, name);
     return;
   }
   btn.disabled = true;
-  getInvoice().then(function(inv){ return shareThenPreview(inv, name); })
+  getInvoice().then(function(inv){ openPreview(inv, name); })
     .catch(function(){ toast("حصلت مشكلة في عمل الصورة، جرّب تاني"); })
     .then(done);
 });
 $("btn-dialog-share").addEventListener("click", function(){
-  if (!currentInvoice || !canShareFile(currentInvoice.file)) return;
-  shareInvoiceFile(currentInvoice.file).then(function(){
-    closePreview();
-  }, function(){});
+  if (!currentInvoice || !canShareFile(currentInvoice.file)){
+    toast("المشاركة مش متاحة في المتصفح ده، استخدم تنزيل الصورة أو افتحها في المتصفح");
+    return;
+  }
+  shareInvoiceFile(currentInvoice.file).then(function(){}, function(){
+    toast("المشاركة ما كملتش، جرّب تاني أو استخدم تنزيل الصورة");
+  });
 });
+$("btn-dialog-close").addEventListener("click", closePreview);
 $("img-dialog").addEventListener("click", function(ev){ if (ev.target === this) closePreview(); });
 $("img-dialog").addEventListener("click", function(ev){
   if (ev.target === this) closePreview();
